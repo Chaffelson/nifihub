@@ -14,6 +14,8 @@ provider "snowflake" {
   organization_name = var.organization_name
   account_name      = var.account_name
   role              = var.role
+
+  preview_features_enabled = ["snowflake_external_access_integration_resource"]
 }
 
 variable "organization_name" {
