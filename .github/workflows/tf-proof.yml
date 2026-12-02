@@ -1,0 +1,56 @@
+name: Terraform CI auth proof
+
+on:
+  push:
+    branches: [tf-proof]
+    paths:
+      - 'terraform/proof/**'
+      - '.github/workflows/tf-proof.yml'
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: tf-proof
+  cancel-in-progress: false
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: terraform/proof
+    env:
+      SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+      OPENFLOW_PAT: ${{ secrets.OPENFLOW_PAT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: snowflakedb/snowflake-actions@v3
+        with:
+          use-oidc: true
+
+      - name: Confirm Snowflake sign-in over OIDC
+        run: snow sql -x -q "SELECT CURRENT_USER(), CURRENT_ROLE()"
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Terraform apply
+        run: |
+          terraform init -input=false
+          terraform apply -input=false -auto-approve
+
+      - name: Probe the runtime NiFi API with each candidate token
+        run: |
+          URL=$(terraform output -raw runtime_server_url)
+          uv run --with requests --with 'snowflake-connector-python>=3.17' python token_test.py "$URL"
+
+      - name: Terraform destroy
+        if: always() && !contains(github.event.head_commit.message, '[keep]')
+        run: terraform destroy -input=false -auto-approve
