@@ -18,7 +18,6 @@ concurrency:
 jobs:
   proof:
     runs-on: ubuntu-latest
-    environment: tfproof
     timeout-minutes: 75
     defaults:
       run:
@@ -52,6 +51,16 @@ jobs:
         run: |
           URL=$(snow sql -x --format json -q "DESCRIBE OPENFLOW RUNTIME OF_CI_PROOF_DB.PUBLIC.OF_CI_PROOF_RUNTIME" | python3 -c "import json,sys; print(json.load(sys.stdin)[0]['server_url'])")
           uv run --with 'nipyapi[cli]>=1.2.0' --with 'snowflake-connector-python>=3.17' python token_test.py "$URL"
+
+      - name: NiFi Hub CD onto the runtime (flows from version control)
+        if: contains(github.event.head_commit.message, '[cd]')
+        working-directory: .
+        env:
+          NIFI_RUNTIME_PAT: ${{ secrets.OPENFLOW_PAT }}
+        run: |
+          uv venv -q .cd-venv && . .cd-venv/bin/activate
+          uv pip install -q -r scripts/cd/requirements-cd.txt
+          python scripts/run-cd.py environments/tfproof/config.yaml
 
       - name: Terraform destroy
         if: always() && !contains(github.event.head_commit.message, '[keep]') && !contains(github.event.head_commit.message, '[probe]')
