@@ -54,7 +54,6 @@ jobs:
       max-parallel: 1
       matrix:
         item: ${{ fromJSON(needs.detect.outputs.environments) }}
-    environment: ${{ matrix.item.github_env }}
 
     steps:
       - uses: actions/checkout@v7
