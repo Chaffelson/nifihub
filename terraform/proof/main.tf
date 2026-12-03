@@ -65,8 +65,29 @@ resource "snowflake_grant_privileges_to_account_role" "eai_usage" {
   }
 }
 
+resource "snowflake_grant_privileges_to_account_role" "exec_db_usage" {
+  account_role_name = "OF_CI_PROOF_EXEC_RL"
+  privileges        = ["USAGE"]
+  on_account_object {
+    object_type = "DATABASE"
+    object_name = local.database
+  }
+}
+
+resource "snowflake_grant_privileges_to_account_role" "exec_schema_usage" {
+  account_role_name = "OF_CI_PROOF_EXEC_RL"
+  privileges        = ["USAGE"]
+  on_schema {
+    schema_name = "\"${local.database}\".\"${local.schema}\""
+  }
+}
+
 resource "snowflake_openflow_runtime" "proof" {
-  depends_on                   = [snowflake_grant_privileges_to_account_role.eai_usage]
+  depends_on = [
+    snowflake_grant_privileges_to_account_role.eai_usage,
+    snowflake_grant_privileges_to_account_role.exec_db_usage,
+    snowflake_grant_privileges_to_account_role.exec_schema_usage,
+  ]
   database                     = local.database
   schema                       = local.schema
   name                         = "OF_CI_PROOF_RUNTIME"
