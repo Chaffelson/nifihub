@@ -1,4 +1,4 @@
-# Openflow CI auth proof (throwaway). Run 7: explicit USAGE on runtime.
+# Openflow CI auth proof (throwaway). Run 8: NiFi Hub CD.
 terraform {
   required_providers {
     snowflake = {

@@ -18,6 +18,7 @@ concurrency:
 jobs:
   proof:
     runs-on: ubuntu-latest
+    environment: tfproof
     timeout-minutes: 75
     defaults:
       run:
