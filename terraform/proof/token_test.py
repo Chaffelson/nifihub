@@ -22,7 +22,17 @@ def nifi_api_url(server_url: str) -> str:
     return base + "/nifi-api"
 
 
+def raw_status(label: str, url: str, token: str) -> None:
+    result = subprocess.run(
+        ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}",
+         "-H", f"Authorization: Bearer {token}", url + "/flow/about"],
+        capture_output=True, text=True, timeout=60,
+    )
+    print(f"[{label}] curl GET /flow/about -> {result.stdout}")
+
+
 def verify(label: str, url: str, token: str) -> bool:
+    raw_status(label, url, token)
     home = tempfile.mkdtemp()
     os.makedirs(os.path.join(home, ".nipyapi"))
     with open(os.path.join(home, ".nipyapi", "profiles.yml"), "w") as f:
