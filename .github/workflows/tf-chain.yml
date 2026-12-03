@@ -1,0 +1,64 @@
+name: Terraform to CD chain proof
+
+on:
+  push:
+    branches: [tf-proof]
+    paths:
+      - 'terraform/chain/**'
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: tf-chain
+  cancel-in-progress: false
+
+jobs:
+  chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: terraform/chain
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: snowflakedb/snowflake-actions@v3
+        with:
+          use-oidc: true
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Terraform apply
+        run: |
+          terraform init -input=false
+          terraform apply -input=false -auto-approve
+
+      - name: Write CD config from the Terraform output
+        run: |
+          RAW=$(terraform output -raw runtime_server_url)
+          URL=$(echo "$RAW" | sed -E 's#:443##; s#/nifi/?$##')
+          echo "Terraform server_url: $RAW -> CD url: $URL"
+          sed -e "s#name: OF_CI_PROOF_RUNTIME#name: OF_CI_CHAIN_RUNTIME#" \
+              -e "s#^\(\s*url:\).*#\1 \"$URL\"#" \
+              ../../environments/tfproof/config.yaml > ../../environments/tfproof/chain.yaml
+          cat ../../environments/tfproof/chain.yaml
+
+      - name: NiFi Hub CD onto the new runtime
+        working-directory: .
+        env:
+          NIFI_RUNTIME_PAT: ${{ secrets.OPENFLOW_PAT }}
+        run: |
+          uv venv -q .cd-venv && . .cd-venv/bin/activate
+          uv pip install -q -r scripts/cd/requirements-cd.txt
+          python scripts/run-cd.py environments/tfproof/chain.yaml 2>&1 | tee /tmp/cd.log
+          if grep -q 'NiFi API error' /tmp/cd.log; then echo "CD hit NiFi API errors"; exit 1; fi
+
+      - name: Terraform destroy
+        if: always()
+        run: terraform destroy -input=false -auto-approve
