@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../schema.json
+# Throwaway proof: Terraform owns the runtime, NiFi Hub CD owns what runs on it.
+account:
+  name: tfproof
+  github_environment: tfproof
+
+deployments:
+  - name: AZ1_GEN2_DEPLOYMENT
+    deployment_type: SNOWFLAKE
+    runtimes:
+      - name: OF_CI_PROOF_RUNTIME
+        database: OF_CI_PROOF_DB
+        schema: PUBLIC
+        url: "https://of2--sfseeurope-dchaffelson-az1.snowflakecomputing.app/ofciproofruntime-100"
+        flow_registries:
+          - name: nifihub
+            type: org.apache.nifi.github.GitHubFlowRegistryClient
+            properties:
+              Repository Owner: Chaffelson
+              Repository Name: nifihub
+              Authentication Type: NONE
+              Default Branch: tf-proof
+              Repository Path: flows
+        flows:
+          - name: "Hello World"
+            registry: nifihub
+            bucket: examples
+            flow: hello-world
+            version: latest
+            start: false
