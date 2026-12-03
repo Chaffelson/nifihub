@@ -1,3 +1,4 @@
+# Openflow CI auth proof (throwaway). Run 3: PAT control.
 terraform {
   required_providers {
     snowflake = {
