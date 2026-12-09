@@ -33,11 +33,11 @@ deployments:
           - name: nifihub
             type: org.apache.nifi.github.GitHubFlowRegistryClient
             properties:
-              Repository Owner: Chaffelson
+              Repository Owner: Snowflake-Labs
               Repository Name: nifihub
               Authentication Type: PERSONAL_ACCESS_TOKEN
               Personal Access Token: ${{ secrets.NIFIHUB_REGISTRY_PAT }}
-              Default Branch: check/baseline
+              Default Branch: main
               Repository Path: flows
         parameter_providers:
           - name: SnowflakeSecrets
