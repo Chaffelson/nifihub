@@ -63,17 +63,6 @@ class _HeaderBodyOnlyError(Exception):
         )
 
 
-def test_format_safe_exception_sanitizes_regex_fallback_for_header_only_errors(import_cd_module, fake_nipyapi):
-    module = _load_manage_flows(import_cd_module, fake_nipyapi)
-
-    message = module.format_safe_exception(_HeaderBodyOnlyError())
-
-    assert "Set-Cookie" not in message
-    assert "Authorization" not in message
-    assert "sensitive body" not in message
-    assert message == "_HeaderBodyOnlyError"
-
-
 @pytest.mark.parametrize("url", [
     "https://host/runtime",
     "https://host/runtime/",
@@ -82,8 +71,8 @@ def test_format_safe_exception_sanitizes_regex_fallback_for_header_only_errors(i
     "https://host/runtime/nifi-api",
     "https://host/runtime/nifi-api/",
 ])
-def test_nifi_api_url_accepts_base_ui_and_api_urls(import_cd_module, fake_nipyapi, url):
-    module = _load_manage_flows(import_cd_module, fake_nipyapi)
+def test_nifi_api_url_accepts_base_ui_and_api_urls(import_cd_module, url):
+    module = import_cd_module("manage_flows")
 
     assert module.nifi_api_url(url) == "https://host/runtime/nifi-api"
 
@@ -107,38 +96,67 @@ def test_configure_nifi_switches_with_token_or_login(import_cd_module, fake_nipy
     ]
 
 
-def test_delete_flows_wraps_configure_nifi_errors(import_cd_module, fake_nipyapi):
+def test_nifi_session_wraps_connect_errors_and_disconnects(import_cd_module, fake_nipyapi, monkeypatch):
+    resets = []
     fake_nipyapi.profiles.switch = lambda config: (_ for _ in ()).throw(_HeaderBodyOnlyError())
+    fake_nipyapi.security.reset_service_connections = lambda service=None: resets.append(service)
+    monkeypatch.setattr(fake_nipyapi.config.nifi_config, "host", "https://previous/nifi-api")
     module = _load_manage_flows(import_cd_module, fake_nipyapi)
 
-    with pytest.raises(RuntimeError, match="Failed to configure NiFi client for flow delete") as raised:
-        module.delete_flows(
-            [{"name": "Flow"}],
-            "registry",
-            "https://example.invalid/nifi-api",
-            "",
-            nifi_auth={"type": "username_password", "username": "user", "password": "pass"},
-        )
+    with pytest.raises(RuntimeError, match="Failed to connect to NiFi for 'RT'") as raised:
+        with module.nifi_session({"name": "RT", "nifi_auth": {"type": "username_password", "username": "u",
+                                                              "password": "p"}}, "https://example.invalid"):
+            pytest.fail("the block must not run")
 
     message = str(raised.value)
     assert "Set-Cookie" not in message
     assert "Authorization" not in message
     assert "sensitive body" not in message
+    assert resets == [None]
+    assert fake_nipyapi.config.nifi_config.host is None
+
+
+def test_nifi_session_clears_connection_on_exit_even_after_error(import_cd_module, fake_nipyapi, monkeypatch):
+    resets = []
+    fake_nipyapi.profiles.switch = lambda config: setattr(fake_nipyapi.config.nifi_config, "host", config["nifi_url"])
+    fake_nipyapi.security.reset_service_connections = lambda service=None: resets.append(service)
+    monkeypatch.setattr(fake_nipyapi.config.nifi_config, "host", None)
+    module = _load_manage_flows(import_cd_module, fake_nipyapi)
+
+    with pytest.raises(ValueError):
+        with module.nifi_session({"name": "RT"}, "https://rt-a/nifi", pat="token"):
+            module.require_session("https://rt-a/nifi")
+            raise ValueError("boom")
+
+    assert resets == [None]
+    assert fake_nipyapi.config.nifi_config.host is None
+    with pytest.raises(RuntimeError, match="not connected to https://rt-a/nifi-api"):
+        module.require_session("https://rt-a/nifi")
+
+
+def _flows(fake_nipyapi, pg_id):
+    """Stub nipyapi's process group lookup with one canned match, recording the arguments."""
+    calls = []
+
+    def get_process_group(identifier, identifier_type="name", greedy=True, parent_pg="root", descendants=True,
+                          strict=False):
+        calls.append({"identifier": identifier, "identifier_type": identifier_type, "greedy": greedy,
+                      "parent_pg": parent_pg, "descendants": descendants, "strict": strict})
+        return types.SimpleNamespace(id=pg_id)
+
+    fake_nipyapi.canvas.get_process_group = get_process_group
+    return calls
 
 
 def test_delete_flows_wraps_lookup_errors(import_cd_module, fake_nipyapi):
-    fake_nipyapi.api_methods["ProcessGroupsApi"]["get_process_groups"] = (
-        lambda *args, **kwargs: (_ for _ in ()).throw(_HeaderBodyOnlyError())
-    )
+    def unreachable(identifier, identifier_type="name", greedy=True, parent_pg="root", descendants=True, strict=False):
+        raise _HeaderBodyOnlyError()
+
+    fake_nipyapi.canvas.get_process_group = unreachable
     module = _load_manage_flows(import_cd_module, fake_nipyapi)
 
     with pytest.raises(RuntimeError, match="Failed to locate process group 'Flow' for delete") as raised:
-        module.delete_flows(
-            [{"name": "Flow"}],
-            "registry",
-            "https://example.invalid/nifi-api",
-            "token",
-        )
+        module.delete_flows([{"name": "Flow"}])
 
     message = str(raised.value)
     assert "Set-Cookie" not in message
@@ -146,7 +164,7 @@ def test_delete_flows_wraps_lookup_errors(import_cd_module, fake_nipyapi):
     assert "sensitive body" not in message
 
 
-def test_delete_flow_wraps_refusal_without_leaking_response_details(import_cd_module, fake_nipyapi):
+def test_delete_flows_wraps_refusal_without_leaking_response_details(import_cd_module, fake_nipyapi):
     class ApiError(Exception):
         status = 409
         reason = "Conflict"
@@ -156,15 +174,16 @@ def test_delete_flow_wraps_refusal_without_leaking_response_details(import_cd_mo
 
     calls = []
 
-    def delete_process_group(process_group, force=False, **kwargs):
+    def delete_process_group(process_group, force=False, refresh=True, **kwargs):
         calls.append((process_group, force))
         raise ApiError()
 
+    _flows(fake_nipyapi, "flow-pg")
     fake_nipyapi.canvas.delete_process_group = delete_process_group
     module = _load_manage_flows(import_cd_module, fake_nipyapi)
 
     with pytest.raises(RuntimeError) as raised:
-        module.delete_flow(_entity("flow-pg", "Flow", "root", None, revision=1))
+        module.delete_flows([{"name": "Flow"}])
 
     assert calls == [("flow-pg", True)]
     message = str(raised.value)
@@ -172,3 +191,13 @@ def test_delete_flow_wraps_refusal_without_leaking_response_details(import_cd_mo
     assert message.endswith("HTTP 409 Conflict")
     assert "Set-Cookie" not in message
     assert "sensitive" not in message
+
+
+# Flows are the exact-name direct children of root; several matches are an error (strict="ambiguous").
+def test_find_flow_pg_by_name_asks_for_one_exact_direct_child_of_root(import_cd_module, fake_nipyapi):
+    calls = _flows(fake_nipyapi, "a")
+    module = _load_manage_flows(import_cd_module, fake_nipyapi)
+
+    assert module.find_flow_pg_by_name("Flow").id == "a"
+    assert calls == [{"identifier": "Flow", "identifier_type": "name", "greedy": False, "parent_pg": "root",
+                      "descendants": False, "strict": "ambiguous"}]

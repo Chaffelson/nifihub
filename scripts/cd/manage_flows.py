@@ -14,12 +14,14 @@
 # limitations under the License.
 
 #!/usr/bin/env python3
-import argparse
-import json
+import contextlib
+import os
 
 import nipyapi
 
+from environment_config import resolve_value
 from safe_exceptions import format_safe_exception
+from setup_registry_client import find_registry_client
 
 
 def nifi_api_url(url):
@@ -55,169 +57,100 @@ def configure_nifi(runtime_url, pat=None, nifi_auth=None):
     nipyapi.profiles.switch(config)
 
 
-def find_registry_client(name):
-    """Return the registry client with this exact name, or None; several raise."""
-    rc = nipyapi.versioning.get_registry_client(name, identifier_type="name", greedy=False)
-    if isinstance(rc, list):
-        raise RuntimeError(f"Several Flow Registry Clients are named '{name}'")
-    return rc
+def nifi_auth(rt):
+    """The runtime's nifi_auth with secrets and vars resolved, or None to use NIFI_RUNTIME_PAT."""
+    auth = rt.get("nifi_auth")
+    if not auth:
+        return None
+    return {
+        "type": auth["type"],
+        "username": resolve_value(auth["username"]),
+        "password": resolve_value(auth["password"]),
+        "verify_ssl": auth.get("verify_ssl", True),
+    }
 
 
-def get_root_pg_id():
-    return nipyapi.canvas.get_root_pg_id()
+def _disconnect():
+    nipyapi.security.reset_service_connections()
+    nipyapi.config.nifi_config.host = None
 
 
-def resolve_version(registry_client_id, bucket_id, flow_id, version_spec):
-    """Resolve a version spec to the actual version string.
+@contextlib.contextmanager
+def nifi_session(rt, runtime_url, pat=None):
+    """Connect nipyapi to one runtime for the duration of the block.
 
-    If version_spec is 'latest', fetches all versions from the registry and
-    returns the version string of the most recent snapshot (by timestamp).
-    Otherwise returns version_spec unchanged.
+    nipyapi holds a single global connection, so all NiFi work for a runtime
+    runs inside its session. On exit the connection is cleared: a NiFi call made
+    outside any session fails rather than reaching the last runtime used.
+    The token is pat, else NIFI_RUNTIME_PAT; rt's nifi_auth, when set, wins.
     """
-    if version_spec != "latest":
-        return version_spec
-
-    result = nipyapi.versioning.list_git_registry_flow_versions(registry_client_id, bucket_id, flow_id)
-    snapshots = result.versioned_flow_snapshot_metadata_set or []
-    if not snapshots:
-        raise RuntimeError(
-            f"No versions found for flow '{flow_id}' in bucket '{bucket_id}'"
-        )
-    latest = max(
-        snapshots,
-        key=lambda s: s.versioned_flow_snapshot_metadata.timestamp,
-    )
-    version = latest.versioned_flow_snapshot_metadata.version
-    print(f"[flow] Resolved 'latest' -> '{version}' for {bucket_id}/{flow_id}")
-    return version
-
-
-def list_process_groups(parent_id=None):
-    """List the process groups directly inside parent_id (default: root)."""
-    if parent_id is None:
-        parent_id = get_root_pg_id()
-    flow = nipyapi.canvas.get_flow(parent_id)
-    return flow.process_group_flow.flow.process_groups or []
-
-
-def find_flow_pg_by_name(pg_name, parent_id=None):
-    for pg in list_process_groups(parent_id):
-        if pg.component.name == pg_name:
-            return pg
-    return None
-
-
-def import_flow(registry_client_id, bucket, flow_name, version, pg_name, parent_id=None, dedicated_parameter_context=False):
-    if parent_id is None:
-        parent_id = get_root_pg_id()
-
-    strategy = "REPLACE" if dedicated_parameter_context else "KEEP_EXISTING"
-    print(f"[flow] Importing {bucket}/{flow_name} '{version}' as '{pg_name}' (param context: {strategy})...")
-    result = nipyapi.versioning.deploy_git_registry_flow(
-        registry_client_id,
-        bucket,
-        flow_name,
-        parent_id,
-        location=nipyapi.layout.suggest_pg_position(parent_id),
-        version=version,
-        parameter_context_handling=strategy,
-        name=pg_name,
-    )
-    print(f"[flow] Imported '{pg_name}' (pg_id={result.id})")
-    return result
-
-
-def update_flow_version(pg_entity, new_version):
-    vci = pg_entity.component.version_control_information
-    print(f"[flow] Updating {vci.bucket_name}/{vci.flow_name} to '{new_version}'...")
-    print(f"[flow] Current VCI state: '{vci.state}' — reverting local changes first...")
-
+    label = rt.get("name") or runtime_url
     try:
-        nipyapi.versioning.revert_flow_ver(pg_entity, wait=True)
-        print(f"[flow] Reverted local modifications")
-    except Exception as e:
-        print(f"[flow] Revert skipped or failed: {format_safe_exception(e)}")
-
-    result = nipyapi.versioning.update_git_flow_ver(pg_entity.id, target_version=str(new_version), identifier_type="id")
-    print(f"[flow] Updated to '{new_version}'")
-    return result
-
-
-def delete_flow(pg_entity):
-    """Stop, empty and delete a flow's process group; nipyapi raises naming what would not stop."""
-    name = pg_entity.component.name
-    print(f"[flow] Deleting process group '{name}' ({pg_entity.id})...")
-    try:
-        nipyapi.canvas.delete_process_group(pg_entity.id, force=True, identifier_type="id")
+        configure_nifi(runtime_url, pat=pat or os.environ.get("NIFI_RUNTIME_PAT", ""), nifi_auth=nifi_auth(rt))
     except Exception as exc:
-        raise RuntimeError(
-            f"Failed to delete process group '{name}': {format_safe_exception(exc)}"
-        ) from None
-    print(f"[flow] Deleted process group '{name}'")
+        _disconnect()
+        raise RuntimeError(f"Failed to connect to NiFi for '{label}': {format_safe_exception(exc)}") from None
+    try:
+        yield
+    finally:
+        _disconnect()
 
 
-def reconcile_flows(flows, registry_client_name, runtime_url, nifi_pat, nifi_auth=None):
-    """Idempotent reconcile: create missing PGs, update version-mismatched PGs, skip up-to-date ones."""
-    configure_nifi(runtime_url, pat=nifi_pat, nifi_auth=nifi_auth)
+def require_session(runtime_url):
+    """Raise unless nipyapi is connected to runtime_url."""
+    if nipyapi.config.nifi_config.host != nifi_api_url(runtime_url):
+        raise RuntimeError(f"NiFi is not connected to {nifi_api_url(runtime_url)}; refusing to apply")
 
-    rc = find_registry_client(registry_client_name)
-    if not rc:
-        raise RuntimeError(f"Flow Registry Client '{registry_client_name}' not found")
+
+def find_flow_pg_by_name(pg_name):
+    """The process group directly under root with exactly this name, or None; several with the name raise.
+
+    The groups directly under root are the flows NiFi Hub manages.
+    """
+    return nipyapi.canvas.get_process_group(
+        pg_name, greedy=False, parent_pg="root", descendants=False, strict="ambiguous")
+
+
+def reconcile_flows(flows, registry_client_name):
+    """Import missing flows and bring existing ones to their declared version.
+
+    "latest" is passed to nipyapi as no version, which resolves it. A flow that
+    must change version has its local changes reverted first, as NiFi requires;
+    a flow already at its version keeps them (service bindings are local changes).
+    """
+    rc = find_registry_client(registry_client_name, required=True)
 
     for flow_spec in flows:
-        pg_name = flow_spec["name"]
-        bucket = flow_spec["bucket"]
-        flow_name = flow_spec["flow"]
-        version_spec = flow_spec["version"]
-
-        desired_version = resolve_version(rc.id, bucket, flow_name, version_spec)
+        pg_name, bucket, flow_name = flow_spec["name"], flow_spec["bucket"], flow_spec["flow"]
+        target = None if flow_spec["version"] == "latest" else str(flow_spec["version"])
+        label = target or "latest"
 
         pg = find_flow_pg_by_name(pg_name)
         if not pg:
-            import_flow(rc.id, bucket, flow_name, desired_version, pg_name,
-                        dedicated_parameter_context=flow_spec.get("dedicated_parameter_context", False))
+            strategy = "REPLACE" if flow_spec.get("dedicated_parameter_context", False) else "KEEP_EXISTING"
+            print(f"[flow] Importing {bucket}/{flow_name} '{label}' as '{pg_name}' (param context: {strategy})...")
+            root_id = nipyapi.canvas.get_root_pg_id()
+            result = nipyapi.versioning.deploy_git_registry_flow(
+                rc.id, bucket, flow_name, root_id,
+                location=nipyapi.layout.suggest_pg_position(root_id),
+                version=target, parameter_context_handling=strategy, name=pg_name,
+            )
+            print(f"[flow] Imported '{pg_name}' (pg_id={result.id})")
+            continue
+
+        vci = pg.component.version_control_information
+        before = vci.version if vci else None
+        nipyapi.versioning.update_git_flow_ver(
+            pg.id, target_version=target, identifier_type="id", revert_local_changes=True)
+        after = nipyapi.versioning.get_version_info(pg).version_control_information.version
+        if after == before:
+            print(f"[flow] '{pg_name}' already at '{after}' ({label}) -- no change")
         else:
-            vci = pg.component.version_control_information
-            current_version = vci.version if vci else None
-            if current_version != desired_version:
-                print(f"[flow] '{pg_name}' is at '{current_version}', updating to '{desired_version}'...")
-                update_flow_version(pg, desired_version)
-            else:
-                print(f"[flow] '{pg_name}' already at '{desired_version}' -- no change")
+            print(f"[flow] Updated '{pg_name}' from '{before}' to '{after}' ({label})")
 
 
-def start_flow(pg_id, pg_name=""):
-    """Enable controller services in a PG then start all processors.
-
-    Raises if a service does not enable, rather than starting processors that need it.
-    """
-    label = pg_name or pg_id
-    print(f"[flow] Enabling controller services in '{label}'...")
-    nipyapi.canvas.schedule_all_controllers(pg_id, True, strict=True, include_ancestors=False)
-    print(f"[flow] Starting processors in '{label}'...")
-    nipyapi.canvas.schedule_process_group(pg_id, True)
-    print(f"[flow] '{label}' started")
-
-
-def stop_flow(pg_id, pg_name=""):
-    """Stop all processors, waiting for their threads to halt, then disable controller services."""
-    label = pg_name or pg_id
-    print(f"[flow] Stopping processors in '{label}'...")
-    nipyapi.canvas.schedule_process_group(pg_id, False)
-    print(f"[flow] Disabling controller services in '{label}'...")
-    nipyapi.canvas.schedule_all_controllers(pg_id, False, include_ancestors=False)
-    print(f"[flow] '{label}' stopped")
-
-
-def delete_flows(flows, registry_client_name, runtime_url, nifi_pat, nifi_auth=None):
+def delete_flows(flows):
     """Delete process groups for flows that were removed from config."""
-    try:
-        configure_nifi(runtime_url, pat=nifi_pat, nifi_auth=nifi_auth)
-    except Exception as exc:
-        raise RuntimeError(
-            f"Failed to configure NiFi client for flow delete: {format_safe_exception(exc)}"
-        ) from None
-
     for flow_spec in flows:
         pg_name = flow_spec["name"]
         try:
@@ -226,27 +159,14 @@ def delete_flows(flows, registry_client_name, runtime_url, nifi_pat, nifi_auth=N
             raise RuntimeError(
                 f"Failed to locate process group '{pg_name}' for delete: {format_safe_exception(exc)}"
             ) from None
-        if pg:
-            delete_flow(pg)
-        else:
+        if not pg:
             print(f"[flow] '{pg_name}' not found, skipping delete")
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Manage flows on NiFi runtime")
-    parser.add_argument("action", choices=["reconcile", "delete"])
-    parser.add_argument("--flows", required=True, help="JSON array of flow specs")
-    parser.add_argument("--registry-client-name", default="nifihub")
-    parser.add_argument("--runtime-url", required=True)
-    parser.add_argument("--nifi-pat", required=True)
-    args = parser.parse_args()
-
-    flows = json.loads(args.flows)
-    if args.action == "reconcile":
-        reconcile_flows(flows, args.registry_client_name, args.runtime_url, args.nifi_pat)
-    elif args.action == "delete":
-        delete_flows(flows, args.registry_client_name, args.runtime_url, args.nifi_pat)
-
-
-if __name__ == "__main__":
-    main()
+            continue
+        print(f"[flow] Deleting process group '{pg_name}' ({pg.id})...")
+        try:
+            nipyapi.canvas.delete_process_group(pg.id, force=True, identifier_type="id")
+        except Exception as exc:
+            raise RuntimeError(
+                f"Failed to delete process group '{pg_name}': {format_safe_exception(exc)}"
+            ) from None
+        print(f"[flow] Deleted process group '{pg_name}'")

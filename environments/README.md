@@ -43,7 +43,7 @@ Only one deployment per account is allowed.
 | `name` | Yes | Snowflake identifier (uppercase, pattern: `^[A-Z][A-Z0-9_-]{0,254}$`) |
 | `database` | Yes | Database where the runtime is scoped |
 | `schema` | Yes | Schema where the runtime is scoped |
-| `url` | No | NiFi runtime URL (without `/nifi-api` suffix). When set, SOM SQL-based lifecycle management is skipped entirely — only NiFi API operations are performed. Use this for pre-provisioned or non-SOM runtimes. |
+| `url` | No | NiFi runtime URL: its base URL, its `/nifi` UI URL, or its `/nifi-api` URL. When set, SOM SQL-based lifecycle management is skipped entirely — only NiFi API operations are performed. Use this for pre-provisioned or non-SOM runtimes. |
 | `node_type` | No | `SMALL`, `MEDIUM`, or `LARGE` |
 | `min_nodes` | No | Minimum node count (1-50) |
 | `max_nodes` | No | Maximum node count (1-50) |
@@ -61,6 +61,8 @@ Only one deployment per account is allowed.
 | `parameter_providers` | No | Array of parameter provider definitions |
 | `flows` | No | Array of flow definitions |
 | `connectors` | No | Array of Openflow connector definitions |
+
+**Names of NiFi objects** (flows, controller services, registry clients, parameter providers, parameter contexts, service-binding targets) match the live object exactly, including case, as NiFi itself does. A name that matches more than one live object is an error, never a first match: rename the objects in NiFi to be unique. Snowflake object names (runtimes, deployments, network rules, connectors) follow Snowflake's rules, where unquoted identifiers are case-insensitive.
 
 ### Network Rule
 
@@ -182,10 +184,12 @@ If NiFi Hub cannot safely inspect a declared root parameter context, its inherit
 | `start` | No | If `true`, enable controller services and start processors after parameters are applied. Defaults to `false`. Required when `service_bindings` is declared. |
 | `provided_parameter_contexts` | No | Regex pattern to filter which parameter contexts from providers are added as inherited. Only contexts with names matching this pattern are added. If not specified, no provider contexts are inherited by this flow. |
 | `dedicated_parameter_context` | No | If `true`, create a dedicated parameter context for this flow instance instead of reusing existing ones. Required when deploying multiple instances of the same flow with different parameters. Defaults to `false`. |
-| `parameters` | No | Key-value parameter values. Keys are parameter names (context membership is resolved automatically). Use `null` to clear a parameter. |
-| `parameter_overrides` | No | Parameter values set as overrides in the flow's direct parameter context, shadowing inherited values. Use with `dedicated_parameter_context: true` for multi-instance deployments. |
-| `assets` | No | Array of files to download and upload as NiFi Parameter Context Assets. |
+| `parameters` | No | Key-value parameter values. Keys are parameter names (context membership is resolved automatically). Use `null` to clear a parameter. A name the flow's parameter contexts do not define fails the flow's apply; to add a new parameter, declare it in `parameter_overrides`. A parameter may not be declared in both `parameters` and `assets`. |
+| `parameter_overrides` | No | Parameter values set as overrides in the flow's direct parameter context, shadowing inherited values. A name that context does not define is created there. Use with `dedicated_parameter_context: true` for multi-instance deployments. |
+| `assets` | No | Array of files to download and upload as NiFi Parameter Context Assets. Each is uploaded to, and bound in, the context that defines its parameter; an asset already there with the same name is reused. A target parameter the flow's contexts do not define fails the flow's apply. |
 | `service_bindings` | No | Array of bindings that map root-PG controller services onto processor or flow-local controller service properties inside the imported flow. |
+
+A flow's `provided_parameter_contexts`, `assets`, `parameters` and `parameter_overrides` are planned together and applied with one update per parameter context, so referencing components are restarted once. Values already set are not rewritten; sensitive values cannot be read back, so they are always written. Inherited contexts are appended and assets uploaded and bound before the plan is checked; if the plan has an error, no parameter values are written for that flow.
 
 #### Service Bindings
 
@@ -224,6 +228,7 @@ Rules and behavior:
 - Only declared binding properties are managed. Omitted properties are left untouched. Explicit `null` removes an optional or dynamic property.
 - Required controller service properties cannot be removed with `null`; NiFi Hub rejects the removal rather than reporting success.
 - Before changing any bound target, NiFi Hub quiesces the whole imported flow. The final `start` value then re-establishes the declared running state.
+- If a binding fails, every target already changed gets its original values and state back, and the processors that were running before the quiesce are started again.
 - Existing descriptors must identify a controller service and must not be sensitive. Sensitive service-binding properties are not supported in the first version.
 - When the property does not exist yet, NiFi Hub probes it as a dynamic property, re-fetches the descriptor, and rolls back if the property did not materialize as a non-sensitive controller-service reference.
 - Every apply re-checks bindings after flow import/version update, parameter inheritance, parameter updates, overrides, and asset reconciliation. Matching binding values are a no-op; validation health is reported separately.
