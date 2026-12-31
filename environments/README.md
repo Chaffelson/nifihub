@@ -186,7 +186,7 @@ If NiFi Hub cannot safely inspect a declared root parameter context, its inherit
 | `dedicated_parameter_context` | No | If `true`, create a dedicated parameter context for this flow instance instead of reusing existing ones. Required when deploying multiple instances of the same flow with different parameters. Defaults to `false`. |
 | `parameters` | No | Key-value parameter values. Keys are parameter names (context membership is resolved automatically). Use `null` to clear a parameter. A name the flow's parameter contexts do not define fails the flow's apply; to add a new parameter, declare it in `parameter_overrides`. A parameter may not be declared in both `parameters` and `assets`. |
 | `parameter_overrides` | No | Parameter values set as overrides in the flow's direct parameter context, shadowing inherited values. A name that context does not define is created there. Use with `dedicated_parameter_context: true` for multi-instance deployments. |
-| `assets` | No | Array of files to download and upload as NiFi Parameter Context Assets. Each is uploaded to, and bound in, the context that defines its parameter; an asset already there with the same name is reused. A target parameter the flow's contexts do not define fails the flow's apply. |
+| `assets` | No | Array of files to download and upload as NiFi Parameter Context Assets. Each is uploaded to, and bound in, the context that defines its parameter; an asset already there with the same name and content is reused, and changed content under the same name replaces it. A target parameter the flow's contexts do not define fails the flow's apply. |
 | `service_bindings` | No | Array of bindings that map root-PG controller services onto processor or flow-local controller service properties inside the imported flow. |
 
 A flow's `provided_parameter_contexts`, `assets`, `parameters` and `parameter_overrides` are planned together and applied with one update per parameter context, so referencing components are restarted once. Values already set are not rewritten; sensitive values cannot be read back, so they are always written. Inherited contexts are appended and assets uploaded and bound before the plan is checked; if the plan has an error, no parameter values are written for that flow.
@@ -400,3 +400,9 @@ Remove entries from the YAML and merge. The workflow runs the full delete lifecy
 - **Runtimes**: SUSPEND -> TERMINATE -> DROP
 - **EAIs / Network Rules**: DROP
 - **Deployments**: TERMINATE -> DROP
+
+What is deleted:
+- Removing a deployment from the config deletes it and its runtimes on apply: each runtime's NiFi state, connectors, the runtime and its EAI, then the deployment. The plan on the PR lists the deployment and its runtimes for deletion.
+- Only deployments removed from the config are deleted. A deployment on the account that the config does not list, and did not list at the last applied commit (or the PR base), is never touched, so several configs and manually created deployments can share one account.
+- Removing a runtime from a listed deployment deletes that runtime.
+- Removing an environment directory deletes nothing; delete its deployments from the config and merge first.
