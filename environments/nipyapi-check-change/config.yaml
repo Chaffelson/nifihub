@@ -7,6 +7,19 @@ account:
   github_environment: example
 
 deployments:
+  - name: XO_DELETE_CHECK
+    deployment_type: SNOWFLAKE
+    display_name: "Deployment delete check"
+    comment: "Temporary: created and then removed by the deployment-delete live check"
+    runtimes:
+      - name: XO_DELETE_RT
+        database: OPENFLOW
+        schema: OPENFLOW
+        node_type: SMALL
+        min_nodes: 1
+        max_nodes: 1
+        execute_as_role: OPENFLOW_RUNTIME_ROLE
+        display_name: "deployment delete check runtime"
   - name: MY_DEPLOYMENT
     deployment_type: SNOWFLAKE
     display_name: "My NiFi Hub Deployment"
