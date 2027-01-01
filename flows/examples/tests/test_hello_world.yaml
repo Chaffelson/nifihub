@@ -9,3 +9,8 @@ max_nodes: 1
 execute_as_role: OPENFLOW_RUNTIME_ROLE
 nars:
   - ${GITHUB_RELEASES}/nifi-example-bundle-0.3.0/nifi-example-nar-0.3.0.nar
+controller_services:
+  - name: SnowflakeConnection
+    type: com.snowflake.openflow.runtime.services.snowflake.SnowflakeConnectionService
+    properties:
+      Authentication Strategy: SNOWFLAKE_MANAGED
