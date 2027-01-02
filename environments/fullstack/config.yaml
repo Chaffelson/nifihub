@@ -1,0 +1,121 @@
+# yaml-language-server: $schema=../schema.json
+# Full-stack proof (WI-798 Stage 0). Terraform (terraform/fullstack) builds the
+# deployment, runtimes, EAI, secrets and the gen 2 connector; this file is what
+# NiFi Hub CD deploys on those runtimes in URL mode. The workflow replaces the
+# __*_URL__ placeholders with the Terraform outputs before running CD.
+account:
+  name: fullstack
+  github_environment: fullstack
+
+deployments:
+  - name: OF_FULL_DEPLOYMENT
+    deployment_type: SNOWFLAKE
+    runtimes:
+      - name: OF_FULL_CDC
+        database: OF_FULL_DB
+        schema: PUBLIC
+        url: "https://__CDC_URL__"
+        sensitive_param_pattern: ".*PASSWORD.*|.*_PWD"
+        flow_registries:
+          - name: nifihub
+            type: org.apache.nifi.github.GitHubFlowRegistryClient
+            properties:
+              Repository Owner: Chaffelson
+              Repository Name: nifihub
+              Authentication Type: NONE
+              Default Branch: proof/full-stack
+              Repository Path: flows
+        parameter_providers:
+          - name: SnowflakeSecrets
+            type: com.snowflake.openflow.runtime.parameter.snowflake.SnowflakeParameterProvider
+            sensitive_param_pattern: ".*"
+            properties:
+              Snowflake Connection Service: SnowflakeConnection
+        controller_services:
+          - name: SnowflakeConnection
+            type: com.snowflake.openflow.runtime.services.snowflake.SnowflakeConnectionService
+            properties:
+              Authentication Strategy: SNOWFLAKE_MANAGED
+        root_pg_controller_services:
+          - name: SharedDBCPConnectionPool
+            type: org.apache.nifi.dbcp.DBCPConnectionPool
+            properties:
+              Database Connection URL: "#{POSTGRES_URL}"
+              Database Driver Class Name: org.postgresql.Driver
+              Database Driver Locations: "#{Database Driver}"
+              Database User: openflow_cdc
+              Password: "#{POSTGRES_PWD}"
+        root_parameter_context:
+          provided_parameter_contexts: ".*POSTGRES"
+          assets:
+            - name: "postgresql-42.7.10.jar"
+              url: "https://jdbc.postgresql.org/download/postgresql-42.7.10.jar"
+              parameter: "Database Driver"
+        flows:
+          # Custom flow with parameters and an asset. Creates the source schema,
+          # tables and publication, then keeps generating changes.
+          - name: "CDC Postgres Demo - Data Generator"
+            registry: nifihub
+            bucket: data-generator
+            flow: postgres-cdc-demo
+            version: latest
+            start: true
+            service_bindings:
+              - target: ExecuteSQLStatement
+                properties:
+                  Connection Pooling Service: SharedDBCPConnectionPool
+            assets:
+              - name: "postgresql-42.7.10.jar"
+                url: "https://jdbc.postgresql.org/download/postgresql-42.7.10.jar"
+                parameter: "Database Driver"
+            provided_parameter_contexts: ".*POSTGRES"
+            parameters:
+              Database Connection URL: "#{POSTGRES_URL}"
+              Database Name: "postgres"
+              Database User: "openflow_cdc"
+              Database Password: "#{POSTGRES_PWD}"
+              Schema Name: "fullstack"
+              Publication Name: "fullstack_publication"
+          # Gen 1 Postgres CDC connector from the Openflow connector registry.
+          - name: "Gen 1 Postgres CDC"
+            registry: ConnectorFlowRegistryClient
+            bucket: connectors
+            flow: postgresql
+            version: latest
+            start: true
+            provided_parameter_contexts: ".*POSTGRES"
+            assets:
+              - name: "postgresql-42.7.10.jar"
+                url: "https://jdbc.postgresql.org/download/postgresql-42.7.10.jar"
+                parameter: "PostgreSQL JDBC Driver"
+            parameters:
+              PostgreSQL Connection URL: "#{POSTGRES_URL}"
+              PostgreSQL Username: "openflow_cdc"
+              PostgreSQL Password: "#{POSTGRES_PWD}"
+              Publication Name: "fullstack_publication"
+              Snowflake Authentication Strategy: "SNOWFLAKE_MANAGED"
+              Snowflake Role: "OF_FULL_CDC_EXEC_RL"
+              Snowflake Warehouse: "OF_FULL_WH"
+              Destination Database: "OF_FULL_GEN1_DEST"
+              Included Table Regex: "fullstack\\..*"
+              Object Identifier Resolution: "CASE_INSENSITIVE"
+      - name: OF_FULL_FLOWS
+        database: OF_FULL_DB
+        schema: PUBLIC
+        url: "https://__FLOWS_URL__"
+        flow_registries:
+          - name: nifihub
+            type: org.apache.nifi.github.GitHubFlowRegistryClient
+            properties:
+              Repository Owner: Chaffelson
+              Repository Name: nifihub
+              Authentication Type: NONE
+              Default Branch: proof/full-stack
+              Repository Path: flows
+        flows:
+          - name: "Hello World 1"
+            registry: nifihub
+            bucket: examples
+            flow: hello-world
+            version: latest
+            start: true

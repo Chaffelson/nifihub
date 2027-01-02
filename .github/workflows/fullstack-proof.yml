@@ -1,0 +1,124 @@
+name: Full-stack proof (Terraform + NiFi Hub)
+
+# WI-798 Stage 0. Terraform builds the Openflow stack on SFSEEUROPE-NIFIHUB, then
+# NiFi Hub CD (URL mode, nipyapi 1.10) deploys flows onto the runtimes it created.
+# Nothing is torn down.
+
+on:
+  push:
+    branches: [proof/full-stack]
+    paths:
+      - 'terraform/fullstack/**'
+      - 'environments/fullstack/**'
+      - '.github/workflows/fullstack-proof.yml'
+  workflow_dispatch:
+    inputs:
+      start_gen2:
+        description: Start the gen 2 connector after CD (Terraform cannot start it)
+        type: boolean
+        default: true
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: fullstack
+  cancel-in-progress: false
+
+jobs:
+  fullstack:
+    runs-on: ubuntu-latest
+    # The environment holds the AWS state credentials, the runtime PAT and the
+    # Postgres password; it also sets the OIDC subject the Snowflake service user trusts.
+    environment: fullstack
+    timeout-minutes: 120
+    env:
+      SNOWFLAKE_ACCOUNT: SFSEEUROPE-NIFIHUB
+      SNOWFLAKE_USER: OF_FULL_SVC
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      TF_VAR_pg_host: ${{ vars.PG_HOST }}
+      TF_VAR_pg_password: ${{ secrets.PG_CDC_PASSWORD }}
+      TF_VAR_driver_path: ${{ github.workspace }}/terraform/fullstack/driver/postgresql-42.7.10.jar
+    defaults:
+      run:
+        working-directory: terraform/fullstack
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: snowflakedb/snowflake-actions@v3
+        with:
+          use-oidc: true
+
+      - name: Confirm Snowflake sign-in over OIDC
+        run: snow sql -x -q "SELECT CURRENT_USER(), CURRENT_ROLE()"
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Download the PostgreSQL JDBC driver for the gen 2 bundle
+        run: |
+          mkdir -p driver
+          curl -fsSLo driver/postgresql-42.7.10.jar https://jdbc.postgresql.org/download/postgresql-42.7.10.jar
+          echo "$(sha256sum driver/postgresql-42.7.10.jar)"
+
+      - name: Terraform apply
+        run: |
+          terraform init -input=false
+          terraform apply -input=false -auto-approve
+
+      - name: Fill runtime URLs into the NiFi Hub config
+        run: terraform output -json runtime_urls | python3 ci/fill_urls.py ../../environments/fullstack/config.yaml
+
+      - name: NiFi Hub CD (URL mode)
+        working-directory: .
+        env:
+          NIFI_RUNTIME_PAT: ${{ secrets.NIFI_RUNTIME_PAT }}
+          GH_SECRETS_JSON: ${{ toJSON(secrets) }}
+          GH_VARS_JSON: ${{ toJSON(vars) }}
+        run: |
+          uv venv -q .cd-venv && . .cd-venv/bin/activate
+          uv pip install -q -r scripts/cd/requirements-cd.txt
+          python scripts/run-cd.py environments/fullstack/config.yaml 2>&1 | tee /tmp/cd.log
+          if grep -q "NiFi API error" /tmp/cd.log; then echo "::error::NiFi API error in CD log"; exit 1; fi
+
+      - name: Wait for the data generator to create the publication
+        if: ${{ github.event_name == 'push' || inputs.start_gen2 }}
+        env:
+          PGHOST: ${{ vars.PG_HOST }}
+          PGUSER: openflow_cdc
+          PGPASSWORD: ${{ secrets.PG_CDC_PASSWORD }}
+          PUBLICATION: fullstack_publication
+        run: uv run -q --with 'psycopg[binary]' python ci/wait_publication.py
+
+      - name: Start the gen 2 connector
+        if: ${{ github.event_name == 'push' || inputs.start_gen2 }}
+        run: |
+          FQN=$(terraform output -json gen2_connector | python3 -c "import json,sys; print(json.load(sys.stdin)['name'])")
+          STATUS=$(snow sql -x --format json -q "DESCRIBE OPENFLOW CONNECTOR $FQN" | python3 -c "import json,sys; print(json.load(sys.stdin)[0]['status'])")
+          echo "gen 2 connector $FQN is $STATUS"
+          if [ "$STATUS" != "RUNNING" ]; then
+            snow sql -x -q "ALTER OPENFLOW CONNECTOR $FQN START"
+            snow sql -x -q "SELECT SYSTEM\$WAIT_FOR_STABLE_OPENFLOW_CONNECTORS(600, '$FQN')"
+          fi
+          snow sql -x --format json -q "DESCRIBE OPENFLOW CONNECTOR $FQN" | python3 -c "import json,sys; s=json.load(sys.stdin)[0]['status']; print('status', s); sys.exit(0 if s == 'RUNNING' else 1)"
+
+      - name: Idempotency - Terraform plans no changes
+        run: terraform plan -input=false -detailed-exitcode
+
+      - name: Idempotency - NiFi Hub CD plans no changes
+        working-directory: .
+        env:
+          NIFI_RUNTIME_PAT: ${{ secrets.NIFI_RUNTIME_PAT }}
+          GH_SECRETS_JSON: ${{ toJSON(secrets) }}
+          GH_VARS_JSON: ${{ toJSON(vars) }}
+        run: |
+          . .cd-venv/bin/activate
+          python scripts/run-cd.py --dry-run environments/fullstack/config.yaml

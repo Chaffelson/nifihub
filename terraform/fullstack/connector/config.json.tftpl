@@ -1,0 +1,89 @@
+{
+  "configFormatVersion": 1,
+  "connectorDefinitionId": "OPENFLOW_POSTGRES_CDC",
+  "configuration": [
+    {
+      "name": "Source",
+      "properties": {
+        "Source Database Connection URL": {"valueType": "STRING_LITERAL", "value": ${jsonencode(jdbc_url)}},
+        "Source Database Driver": {"valueType": "ASSET_REFERENCE", "assetIds": [${jsonencode(driver_file)}]},
+        "Source Database User": {"valueType": "STRING_LITERAL", "value": ${jsonencode(pg_user)}},
+        "Source Database Password": {"valueType": "SECRET_REFERENCE", "fullyQualifiedSecretName": ${jsonencode(password_secret)}},
+        "Source Database Publication Name": {"valueType": "STRING_LITERAL", "value": ${jsonencode(publication)}},
+        "Configure Logical Keys": {"valueType": "STRING_LITERAL", "value": "default_primary_key_support"}
+      }
+    },
+    {
+      "name": "Replication table schema",
+      "properties": {
+        "Included Comma Separated Source Table Names": {"valueType": "STRING_LITERAL", "value": null},
+        "Included Source Table Pattern": {"valueType": "STRING_LITERAL", "value": ${jsonencode(table_pattern)}}
+      }
+    },
+    {
+      "name": "Replication columns",
+      "properties": {
+        "Column Filter JSON": {"valueType": "STRING_LITERAL", "value": "[]"}
+      }
+    },
+    {
+      "name": "Logical key configuration",
+      "properties": {
+        "Table Key Configuration JSON": {"valueType": "STRING_LITERAL", "value": "[]"}
+      }
+    },
+    {
+      "name": "Destination authentication",
+      "properties": {
+        "Snowflake Authentication Strategy": {"valueType": "STRING_LITERAL", "value": "SNOWFLAKE_MANAGED"},
+        "Snowflake Username": {"valueType": "STRING_LITERAL", "value": null},
+        "Snowflake Role": {"valueType": "STRING_LITERAL", "value": null},
+        "Snowflake Account Identifier": {"valueType": "STRING_LITERAL", "value": null},
+        "Snowflake Connection Strategy": {"valueType": "STRING_LITERAL", "value": null},
+        "Snowflake Private Key": {"valueType": "SECRET_REFERENCE", "fullyQualifiedSecretName": null}
+      }
+    },
+    {
+      "name": "Destination details",
+      "properties": {
+        "Snowflake Destination Database": {"valueType": "STRING_LITERAL", "value": ${jsonencode(destination_database)}},
+        "Snowflake Warehouse": {"valueType": "STRING_LITERAL", "value": ${jsonencode(warehouse)}},
+        "Destination Schema Strategy": {"valueType": "STRING_LITERAL", "value": "SOURCE_SCHEMA"},
+        "Destination Schema Prefix": {"valueType": "STRING_LITERAL", "value": null},
+        "Destination Schema Suffix": {"valueType": "STRING_LITERAL", "value": null},
+        "Destination Schema Pattern": {"valueType": "STRING_LITERAL", "value": null},
+        "Object Identifier Resolution": {"valueType": "STRING_LITERAL", "value": "CASE_INSENSITIVE"},
+        "Legacy Format Support": {"valueType": "STRING_LITERAL", "value": "STANDARD"},
+        "Oversized Value Strategy": {"valueType": "STRING_LITERAL", "value": "Set Null"},
+        "Error Handling Strategy": {"valueType": "STRING_LITERAL", "value": "Log Errors and Continue"},
+        "Table Storage Format": {"valueType": "STRING_LITERAL", "value": "STANDARD"},
+        "Iceberg Version": {"valueType": "STRING_LITERAL", "value": "3"}
+      }
+    },
+    {
+      "name": "Tuning",
+      "properties": {
+        "Merge Task Schedule CRON": {"valueType": "STRING_LITERAL", "value": "0 * * * * ?"},
+        "Concurrent Snapshot Queries": {"valueType": "STRING_LITERAL", "value": "2"},
+        "Snapshot Fetch Strategy": {"valueType": "STRING_LITERAL", "value": "ADAPTIVE"},
+        "Max Fetch Bytes": {"valueType": "STRING_LITERAL", "value": "10 MB"},
+        "Merge Strategy": {"valueType": "STRING_LITERAL", "value": "BASE"},
+        "Enable Advanced Configuration": {"valueType": "STRING_LITERAL", "value": "false"}
+      }
+    },
+    {
+      "name": "Advanced configuration",
+      "properties": {
+        "Source Connect Timeout": {"valueType": "STRING_LITERAL", "value": "10"},
+        "Source Read Timeout": {"valueType": "STRING_LITERAL", "value": "30"}
+      }
+    },
+    {
+      "name": "Migration",
+      "properties": {
+        "Ingestion Type": {"valueType": "STRING_LITERAL", "value": "full"},
+        "Replication Slot Name": {"valueType": "STRING_LITERAL", "value": null}
+      }
+    }
+  ]
+}
