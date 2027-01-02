@@ -8,10 +8,6 @@ terraform {
       source  = "snowflakedb/snowflake"
       version = "~> 2.25"
     }
-    local = {
-      source  = "hashicorp/local"
-      version = "~> 2.5"
-    }
   }
 
   backend "s3" {
@@ -251,22 +247,25 @@ resource "snowflake_stage_internal" "bundles" {
   comment  = "Gen 2 connector bundles, uploaded by Terraform"
 }
 
-resource "local_file" "config_json" {
-  filename = "${local.bundle_dir}/config.json"
-  content  = local.config_json
-}
-
+# The rendered config.json is written only when the bundle changes, so a fresh runner
+# with an unchanged bundle plans nothing.
 resource "terraform_data" "bundle" {
   input = local.bundle_hash
+
+  provisioner "local-exec" {
+    command     = "mkdir -p \"$DIR\" && printf '%s' \"$CONFIG\" > \"$DIR/config.json\""
+    environment = { DIR = local.bundle_dir, CONFIG = local.config_json }
+  }
 }
 
 resource "snowflake_execute" "upload" {
   for_each = {
-    config = abspath(local_file.config_json.filename)
+    config = abspath("${local.bundle_dir}/config.json")
     driver = abspath(var.driver_path)
   }
-  execute = "PUT 'file://${each.value}' '${local.stage_ref}' AUTO_COMPRESS = FALSE OVERWRITE = TRUE"
-  revert  = "REMOVE '${local.stage_ref}${basename(each.value)}'"
+  depends_on = [terraform_data.bundle]
+  execute    = "PUT 'file://${each.value}' '${local.stage_ref}' AUTO_COMPRESS = FALSE OVERWRITE = TRUE"
+  revert     = "REMOVE '${local.stage_ref}${basename(each.value)}'"
 
   lifecycle {
     replace_triggered_by = [terraform_data.bundle]

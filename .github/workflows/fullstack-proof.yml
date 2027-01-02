@@ -84,6 +84,7 @@ jobs:
           GH_SECRETS_JSON: ${{ toJSON(secrets) }}
           GH_VARS_JSON: ${{ toJSON(vars) }}
         run: |
+          set -o pipefail
           uv venv -q .cd-venv && . .cd-venv/bin/activate
           uv pip install -q -r scripts/cd/requirements-cd.txt
           python scripts/run-cd.py environments/fullstack/config.yaml 2>&1 | tee /tmp/cd.log

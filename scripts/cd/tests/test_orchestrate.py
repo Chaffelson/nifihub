@@ -19,6 +19,7 @@
 The NiFi sequence itself is nifi_runtime's and is tested there; here apply_nifi
 is stubbed to record which runtime nipyapi was connected to when it ran.
 """
+import json
 import types
 
 import pytest
@@ -248,6 +249,36 @@ def test_deployment_is_kept_when_a_runtime_delete_fails(orchestrate):
 
     assert errors == ["Runtime A delete failed: boom", "Deployment D not deleted: a runtime delete failed"]
     assert ("deployment_deleted", "D") not in calls
+
+
+def _write_changes(tmp_path, runtime):
+    path = tmp_path / "changes.json"
+    path.write_text(json.dumps({"deployments": {"created": [], "deleted": [], "modified": [{
+        "name": "D", "runtime_changes": {"created": [], "modified": [_modification(runtime)], "deleted": []},
+    }]}}))
+    return str(path)
+
+
+def test_url_only_changes_apply_without_a_snowflake_session(orchestrate, tmp_path, monkeypatch):
+    load, calls, _ = orchestrate
+    module = load()
+    for var in ("SNOWFLAKE_ACCOUNT_URL", "SNOWFLAKE_PAT", "SNOWFLAKE_USER"):
+        monkeypatch.delenv(var, raising=False)
+    module.log_session_identity = lambda **conn: pytest.fail("URL-managed runtimes need no Snowflake session")
+
+    module.orchestrate(_write_changes(tmp_path, _rt("A")))
+
+    assert [c[1] for c in calls if c[0] == "apply"] == ["A"]
+
+
+def test_sql_managed_changes_check_the_snowflake_session_first(orchestrate, tmp_path):
+    load, calls, _ = orchestrate
+    module = load()
+    module.log_session_identity = lambda **conn: calls.append(("identity",))
+
+    module.orchestrate(_write_changes(tmp_path, _som_rt("A")))
+
+    assert calls[0] == ("identity",)
 
 
 def test_runtime_removed_from_a_listed_deployment_uses_the_same_teardown(orchestrate):

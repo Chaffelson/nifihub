@@ -389,13 +389,28 @@ def apply_deployment_deletes(deleted_deps, conn, errors):
                 errors.append(msg)
 
 
+def _changed_runtimes(deployments):
+    """Every runtime the change plan touches, across created, modified and deleted deployments."""
+    for dep in deployments.get("created", []):
+        yield from dep.get("runtimes_to_create", [])
+    for dep in deployments.get("modified", []):
+        rtc = dep.get("runtime_changes", {})
+        yield from rtc.get("created", [])
+        yield from (m["new"] for m in rtc.get("modified", []))
+        yield from rtc.get("deleted", [])
+    for dep in deployments.get("deleted", []):
+        yield from dep.get("runtimes_to_delete", [])
+
+
 def orchestrate(changes_path):
     with open(changes_path) as f:
         changes = json.load(f)
 
     conn = conn_from_env(required=False)
-    log_session_identity(**conn)
     deployments = changes.get("deployments", {})
+    # URL-managed runtimes need no Snowflake session, so only check it when SQL will run.
+    if any(not runtime_is_url_managed(rt) for rt in _changed_runtimes(deployments)):
+        log_session_identity(**conn)
     errors = []
 
     apply_deployment_creates(deployments.get("created", []), conn, errors)
